@@ -6,6 +6,8 @@ The **Railway Reservation Management System** is a Java-based console applicatio
 
 This application allows passengers to register, log in, search for trains, book tickets, view booking details, and cancel tickets. It also provides an admin module to manage trains, passengers, bookings, RAC, and Waiting List information.
 
+The system manages ticket allocation, seat availability, cancellations, and automatic promotion of passengers between Confirmed, RAC, and Waiting List statuses.
+
 ## 🛠️ Technologies Used
 
 - **Programming Language:** Java
@@ -35,7 +37,7 @@ This application allows passengers to register, log in, search for trains, book 
 - Search Available Trains by Source and Destination
 - Book Train Tickets
 - View My Bookings
-- Search Ticket using PNR Number
+- Search Ticket Using PNR Number
 - Cancel Tickets
 - View RAC and Waiting List
 
@@ -44,9 +46,25 @@ This application allows passengers to register, log in, search for trains, book 
 - Confirmed Ticket Allocation
 - RAC (Reservation Against Cancellation)
 - Waiting List Management
-- PNR Number Generation
+- Automatic PNR Number Generation
 - Partial Ticket Cancellation
 - Seat Availability Management
+- Automatic RAC and Waiting List Promotion
+- FIFO (First In, First Out) Queue Management
+- Partial Promotion from RAC to Confirmed
+- Partial Promotion from Waiting List to RAC
+- Separate PNR Generation During Partial Promotion
+- Automatic Queue Updates After Ticket Cancellation
+
+### 🔄 RAC and Waiting List Management
+
+- Passengers are allocated Confirmed, RAC, or Waiting List tickets based on seat availability.
+- When a Confirmed ticket is cancelled, available seats are first allocated to RAC passengers.
+- When RAC seats become available, Waiting List passengers are promoted to RAC.
+- The system follows FIFO order while promoting passengers.
+- If only some seats are available for promotion, the system splits the booking into separate PNR records.
+- The original PNR retains the remaining seats, while a new PNR is generated for the promoted seats.
+- Queue information is updated automatically after cancellations and promotions.
 
 ## 📂 Project Structure
 
@@ -106,7 +124,7 @@ Database connection details are configured in:
 
 `src/com/railway/DBConnection.java`
 
-Do not upload database passwords or other sensitive credentials to GitHub. Configure credentials securely on your local machine.
+**Security Note:** Do not upload database passwords or other sensitive credentials to GitHub. Configure credentials securely on your local machine.
 
 ## 🔮 Future Enhancements
 

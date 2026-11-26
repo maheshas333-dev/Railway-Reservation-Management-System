@@ -336,21 +336,23 @@ public class BookingManager {
                         ps.executeUpdate();
                     }
 
+                    // First promote RAC passengers to Confirmed
                     promoteRAC(con, trainNumber);
+
+                    // Then fill available RAC positions from Waiting List
+                    promoteWaitingToRAC(con, trainNumber);
 
                 } else if (status.equals("RAC")) {
 
+                    // When RAC is cancelled, promote Waiting List passengers
                     promoteWaitingToRAC(con, trainNumber);
                 }
 
                 con.commit();
 
-                int refund = seatsToCancel * 500;
-
                 System.out.println("\nCancellation Successful!");
                 System.out.println("Cancelled Seats: " + seatsToCancel);
                 System.out.println("Remaining Seats: " + remainingSeats);
-                System.out.println("Refund Amount: Rs. " + refund);
 
                 if (remainingSeats == 0) {
                     System.out.println("Your entire booking has been cancelled.");
@@ -368,49 +370,111 @@ public class BookingManager {
         }
     }
 
-    private void promoteRAC(Connection con, int trainNumber)
-            throws SQLException {
 
-        String sql = "SELECT * FROM bookings WHERE train_number=? "
-                   + "AND booking_status='RAC' ORDER BY booking_date "
-                   + "LIMIT 1 FOR UPDATE";
-
-        try (PreparedStatement ps = con.prepareStatement(sql)) {
-
-            ps.setInt(1, trainNumber);
-            ResultSet rs = ps.executeQuery();
-
-            if (rs.next()) {
-
-                int seats = rs.getInt("seats_booked");
-                String pnr = rs.getString("pnr_number");
-
-                try (PreparedStatement check = con.prepareStatement(
-                        "SELECT available_seats FROM trains "
-                        + "WHERE train_number=?")) {
-
-                    check.setInt(1, trainNumber);
-                    ResultSet seatRs = check.executeQuery();
-
-                    if (seatRs.next()
-                            && seatRs.getInt("available_seats") >= seats) {
-
-                        try (PreparedStatement update = con.prepareStatement(
-                                "UPDATE trains SET available_seats = "
-                                + "available_seats - ? WHERE train_number=?")) {
-
-                            update.setInt(1, seats);
-                            update.setInt(2, trainNumber);
-                            update.executeUpdate();
-                        }
-
-                        updateStatus(con, pnr, "CONFIRMED");
-                        promoteWaitingToRAC(con, trainNumber);
-                    }
-                }
-            }
-        }
-    }
+	private void promoteRAC(Connection con, int trainNumber)
+	        throws SQLException {
+	
+	    while (true) {
+	
+	        // Step 1: Check available confirmed seats
+	        int availableSeats = 0;
+	
+	        String seatSql = "SELECT available_seats FROM trains "
+	                + "WHERE train_number=?";
+	
+	        try (PreparedStatement ps = con.prepareStatement(seatSql)) {
+	
+	            ps.setInt(1, trainNumber);
+	
+	            try (ResultSet rs = ps.executeQuery()) {
+	                if (rs.next()) {
+	                    availableSeats = rs.getInt("available_seats");
+	                }
+	            }
+	        }
+	
+	        // Stop if no confirmed seats are available
+	        if (availableSeats <= 0) {
+	            return;
+	        }
+	
+	        // Step 2: Get the oldest RAC booking
+	        String pnr = null;
+	        int passengerId = 0;
+	        int racSeats = 0;
+	
+	        String sql = "SELECT pnr_number, passenger_id, seats_booked "
+	                + "FROM bookings WHERE train_number=? "
+	                + "AND booking_status='RAC' "
+	                + "ORDER BY booking_date LIMIT 1 FOR UPDATE";
+	
+	        try (PreparedStatement ps = con.prepareStatement(sql)) {
+	
+	            ps.setInt(1, trainNumber);
+	
+	            try (ResultSet rs = ps.executeQuery()) {
+	
+	                if (rs.next()) {
+	                    pnr = rs.getString("pnr_number");
+	                    passengerId = rs.getInt("passenger_id");
+	                    racSeats = rs.getInt("seats_booked");
+	                }
+	            }
+	        }
+	
+	        // Stop if no RAC booking exists
+	        if (pnr == null) {
+	            return;
+	        }
+	
+	        // Step 3: Calculate how many seats can be confirmed
+	        int moveSeats = Math.min(racSeats, availableSeats);
+	
+	        int remainingSeats = racSeats - moveSeats;
+	
+	        // Step 4: If all RAC seats can be confirmed
+	        if (remainingSeats == 0) {
+	
+	            updateStatus(con, pnr, "CONFIRMED");
+	
+	        } else {
+	
+	            // Keep remaining seats in the original RAC PNR
+	            String updateSql = "UPDATE bookings SET seats_booked=? "
+	                    + "WHERE pnr_number=?";
+	
+	            try (PreparedStatement ps = con.prepareStatement(updateSql)) {
+	
+	                ps.setInt(1, remainingSeats);
+	                ps.setString(2, pnr);
+	                ps.executeUpdate();
+	            }
+	
+	            // Create a new PNR for the confirmed seats
+	            String newPnr = insertSplitBooking(
+	                    con, passengerId, trainNumber,
+	                    moveSeats, "CONFIRMED");
+	
+	            System.out.println("New Confirmed PNR: " + newPnr);
+	        }
+	
+	        // Step 5: Reduce available confirmed seats
+	        String updateTrainSql = "UPDATE trains "
+	                + "SET available_seats = available_seats - ? "
+	                + "WHERE train_number=?";
+	
+	        try (PreparedStatement ps =
+	                con.prepareStatement(updateTrainSql)) {
+	
+	            ps.setInt(1, moveSeats);
+	            ps.setInt(2, trainNumber);
+	            ps.executeUpdate();
+	        }
+	
+	        System.out.println(
+	                moveSeats + " RAC seat(s) promoted to Confirmed.");
+	    }
+	}
 
 
 	private void promoteWaitingToRAC(Connection con, int trainNumber)
@@ -418,43 +482,82 @@ public class BookingManager {
 	
 	    while (true) {
 	
-	        int racCount = countSeatsByStatus(con, trainNumber, "RAC");
+	        // Step 1: Count seats already occupied in RAC
+	        int racSeats = countSeatsByStatus(con, trainNumber, "RAC");
 	
-	        int racAvailable = 2 - racCount;
+	        // RAC limit is 2 seats
+	        int racAvailable = 2 - racSeats;
 	
+	        // Stop if RAC is full
 	        if (racAvailable <= 0) {
 	            return;
 	        }
 	
-	        String sql = "SELECT pnr_number, seats_booked FROM bookings "
-	                + "WHERE train_number=? AND booking_status='WAITING' "
+	        // Step 2: Find the oldest Waiting List booking
+	        String pnr = null;
+	        int passengerId = 0;
+	        int waitingSeats = 0;
+	
+	        String sql = "SELECT pnr_number, passenger_id, seats_booked "
+	                + "FROM bookings WHERE train_number=? "
+	                + "AND booking_status='WAITING' "
 	                + "ORDER BY booking_date LIMIT 1 FOR UPDATE";
 	
 	        try (PreparedStatement ps = con.prepareStatement(sql)) {
 	
 	            ps.setInt(1, trainNumber);
 	
-	            ResultSet rs = ps.executeQuery();
+	            try (ResultSet rs = ps.executeQuery()) {
 	
-	            if (!rs.next()) {
-	                return;
+	                if (rs.next()) {
+	                    pnr = rs.getString("pnr_number");
+	                    passengerId = rs.getInt("passenger_id");
+	                    waitingSeats = rs.getInt("seats_booked");
+	                }
 	            }
+	        }
 	
-	            String pnr = rs.getString("pnr_number");
-	            int seats = rs.getInt("seats_booked");
+	        // Stop if no Waiting List booking exists
+	        if (pnr == null) {
+	            return;
+	        }
 	
-	            // Maintain FIFO order: don't skip the first waiting booking
-	            if (seats > racAvailable) {
-	                return;
-	            }
+	        // Step 3: Calculate how many seats can move to RAC
+	        int moveSeats = Math.min(waitingSeats, racAvailable);
+	
+	        int remainingSeats = waitingSeats - moveSeats;
+	
+	        // Step 4: If all Waiting List seats can move to RAC
+	        if (remainingSeats == 0) {
 	
 	            updateStatus(con, pnr, "RAC");
 	
-	            System.out.println(
-	                    "Waiting passenger promoted to RAC: " + pnr);
+	        } else {
+	
+	            // Keep remaining seats in the original Waiting List PNR
+	            String updateSql = "UPDATE bookings SET seats_booked=? "
+	                    + "WHERE pnr_number=?";
+	
+	            try (PreparedStatement ps = con.prepareStatement(updateSql)) {
+	
+	                ps.setInt(1, remainingSeats);
+	                ps.setString(2, pnr);
+	                ps.executeUpdate();
+	            }
+	
+	            // Create a new PNR for the seats moved to RAC
+	            String newPnr = insertSplitBooking(
+	                    con, passengerId, trainNumber,
+	                    moveSeats, "RAC");
+	
+	            System.out.println("New RAC PNR: " + newPnr);
 	        }
+	
+	        System.out.println(
+	                moveSeats + " Waiting List seat(s) promoted to RAC.");
 	    }
 	}
+
 
     private void updateStatus(Connection con, String pnr, String status)
             throws SQLException {
@@ -467,6 +570,34 @@ public class BookingManager {
             ps.executeUpdate();
         }
     }
+    
+
+	private String insertSplitBooking(Connection con, int passengerId,
+	        int trainNumber, int seats, String status) throws SQLException {
+	
+	    // Generate a new PNR number
+	    String pnr = "PNR" + UUID.randomUUID()
+	            .toString().substring(0, 8).toUpperCase();
+	
+	    // Insert the new booking into the database
+	    String sql = "INSERT INTO bookings "
+	            + "(pnr_number, passenger_id, train_number, seats_booked, "
+	            + "booking_status) VALUES(?,?,?,?,?)";
+	
+	    try (PreparedStatement ps = con.prepareStatement(sql)) {
+	
+	        ps.setString(1, pnr);
+	        ps.setInt(2, passengerId);
+	        ps.setInt(3, trainNumber);
+	        ps.setInt(4, seats);
+	        ps.setString(5, status);
+	
+	        ps.executeUpdate();
+	    }
+	
+	    return pnr;
+	}
+
 
     public void viewQueues(int trainNumber) {
         queueManager.viewQueues(trainNumber);
